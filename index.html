@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="en-us">
+  <!-- Adapted for RenPyWeb from https://github.com/emscripten-core/emscripten/blob/master/src/shell.html -->
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Doki Doki Literature Club!</title>
+    <link rel="icon" href="data:,">
+    <meta name="ddlc-build" content="8279b87bce94">
+    <script>
+      var DEFAULT_GAME_FILENAME = 'game.zip';
+    </script>
+    <style>
+      body {
+        font-family: arial;
+        margin: 0;
+        padding: none;
+      }
+
+      .emscripten { padding-right: 0; margin-left: auto; margin-right: auto; display: block; }
+      div.emscripten { text-align: center; }
+      div.emscripten_border { border: 1px solid black; }
+      /* the canvas *must not* have any border or padding, or mouse coords will be wrong */
+      html, body { width: 100%; height: 100%; margin: 0; padding: 0; background: #000; overflow: hidden; }
+      body { position: relative; }
+      canvas.emscripten { position: absolute; left: 0; top: 0; display: block; border: 0px none; background-color: #000; }
+
+      #emscripten_logo {
+        display: inline-block;
+        margin: 0;
+      }
+
+      #statusbar_container {
+        display: none !important;
+      }
+
+      #statusbar {
+        width: 50%;
+        margin: auto;
+        min-width: 340px;
+        padding: 10px;
+        height: 40px;
+        background-color: rgb(40, 40, 40);
+      }
+
+      #status {
+        vertical-align: top;
+        font-weight: bold;
+        color: rgb(120, 120, 120);
+        width: 100%;
+        padding-bottom: 2px;
+        text-align: left;
+      }
+
+
+      #ContextContainer {
+        display: none !important;
+      }
+      #ContextButton {
+        text-decoration: none;
+        color: grey;
+        font-size: xx-large;
+        cursor: pointer;
+        user-select: none;
+        -moz-user-select: none;
+      }
+      #ContextButton:focus {
+        outline: none;
+      }
+      #ContextMenu a {
+        text-decoration: none;
+        color: lightgrey;
+      }
+      #ContextMenu a:hover {
+        text-decoration: nsone;
+        color: grey;
+      }
+      #ContextMenu {
+        background-color: rgb(40,40,40);
+        padding: 5px;
+      }
+    </style>
+  </head>
+  <body>
+
+    <div id="statusbar_container">
+      <div id="statusbar">
+        <div class="emscripten" id="status"></div>
+      </div>
+    </div>
+
+    <canvas class="emscripten" id="canvas" oncontextmenu="event.preventDefault()" tabindex=-1></canvas>
+
+    <script>
+      // Subtly hint at lack of WebAssembly support (if applicable)
+      if (typeof WebAssembly !== 'object') {
+          var error_message = "Unsupported browser - please upgrade!\n(WebAssembly support needed)";
+          document.body = document.createElement('body');
+          document.body.innerHTML = error_message.replace('\n', '<br />');
+          location.href = 'javascript:alert("' + error_message.replace('\n', '\\n') + '")';
+          throw error_message;
+          window.stop();
+          // R.I.P.
+      }
+
+      // Clear error when running without server
+      if (location.href.startsWith('file://')) {
+          alert("Error: your browser requires the game to be run from a local HTTP server (i.e. double-clicking on index.html won't work).");
+      }
+
+      // Work-around iframe focus
+      // https://github.com/emscripten-core/emscripten/pull/7631
+      document.getElementById('canvas').addEventListener('mouseenter', function(e) { window.focus() });
+      document.getElementById('canvas').addEventListener('click', function(e) { window.focus() });
+    </script>
+
+    <div id="ContextContainer">
+      <a id="ContextButton">&#8801;</a><br />
+      <div id="ContextMenu" style="display: none;">
+        <input id="ID_SavegamesImport" type="file" onchange="onSavegamesImport(this)" accept="application/zip" style=display:none></input>
+        <a href="javascript:document.getElementById('ID_SavegamesImport').click();">Import saves</a><br />
+        <a href="javascript:onSavegamesExport();">Export saves</a><br />
+        <a href="javascript:FSDownload('/log.txt', 'text/plain');">Ren'Py log</a><br />
+      </div>
+    </div>
+
+    <script type='text/javascript'>
+      /* Copyright (C) 2018, 2019, 2020, 2021  Sylvain Beucler */
+
+      /* Context menu */
+      document.getElementById('ContextButton').addEventListener('click', function (e) {
+        var menu = document.getElementById('ContextMenu');
+        if (menu.style.display == 'none')
+          menu.style.display = 'block';
+        else
+          menu.style.display = 'none';
+        e.preventDefault();
+      });
+
+      function onSavegamesImport(input) {
+        reader = new FileReader();
+        reader.onload = function(e) {
+          FS.writeFile('savegames.zip', new Uint8Array(e.target.result));
+          Module._emSavegamesImport();
+          FS.syncfs(false, function(err) {
+            if (err) {
+              console.trace(); console.log(err, err.message);
+              Module.print("Warning: cannot import savegames: write error: " + err.message + "\n");
+            } else {
+              Module.print("Saves imported - restart game to apply.\n");
+            }
+          });
+        }
+        reader.readAsArrayBuffer(input.files[0])
+	input.type = ''; input.type = 'file'; // reset field
+      }
+
+      function onSavegamesExport() {
+        ret = Module._emSavegamesExport();
+        if (ret) {
+          FSDownload('savegames.zip', 'application/zip');
+        }
+      }
+
+      function gameExtractAndRun() {
+        start = Date.now();
+        var ret = Module.ccall('PyRun_SimpleString', 'number', ['string'], [
+          "import zipfile\n" +
+          "zip_ref = zipfile.ZipFile('game.zip', 'r')\n" +
+          "zip_ref.extractall('.')\n" +
+          "import os, struct\n" +
+          "for root, dirs, files in os.walk('.'):\n" +
+          "    for fn in files:\n" +
+          "        if fn.endswith('.pyo'):\n" +
+          "            pyo = os.path.join(root, fn)\n" +
+          "            py = pyo[:-1]\n" +
+          "            if os.path.exists(py):\n" +
+          "                h = open(pyo, 'rb').read(8)\n" +
+          "                t = struct.unpack('<I', h[4:8])[0]\n" +
+          "                os.utime(py, (t, t))\n" +
+          "zip_ref.close()\n"
+        ])
+        if (ret != 0) {
+            Module.setStatus("Error extracting .zip.");
+            return;
+        }
+        FS.unlink('/game.zip')
+        Module.print("Extracted in " + (Date.now()-start)/1000.0 + "s\n");
+
+        if (FS.readdir('/').indexOf('game') < 0) {
+            Module.setStatus("Invalid .zip (no top-level 'game' directory).");
+            return;
+        }
+
+        // The stock Ren'Py presplash is intentionally not created. The canvas
+        // is black while the archive is fetched and extracted; DDLC's own
+        // first authored frame appears as soon as the engine is ready.
+
+        // give control back to webui before running main
+        window.setTimeout(function() {
+          Module.ccall('pyapp_runmain', '', [], [], {async: true})
+        }, 200);  // smaller delay doesn't update the DOM, esp. on mobile
+      }
+
+      // hook for Ren'Py
+      function presplashEnd() {
+        var presplash = document.getElementById('presplash');
+        if (presplash) presplash.remove();
+      }
+      function FSDownload(filename, mimetype) {
+        console.log('download', filename);
+        var a = document.createElement('a');
+        a.download = filename.replace(/.*\//, '');
+        try {
+          a.href = window.URL.createObjectURL(new Blob([FS.readFile(filename)],
+                                                       { type: mimetype || '' }));
+        } catch(e) {
+          Module.print("Error opening " + filename + "\n");
+          return;
+        }
+        document.body.appendChild(a);
+        a.click();
+        // delay clean-up to avoid iOS issue:
+        // The operation couldn’t be completed. (WebKitBlobResourse error 1.)
+        setTimeout(function() {
+            window.URL.revokeObjectURL(a.href);
+            document.body.removeChild(a);
+        }, 1000);
+      }
+    </script>
+    <script type='text/javascript'>
+      var statusElement = document.getElementById('status');
+
+      var Module = {
+        preRun: [],
+        postRun: [],
+        print: (function() {
+          var element = document.getElementById('status');
+          return function(text) {
+            if (arguments.length > 1) text = Array.prototype.slice.call(arguments).join(' ');
+            console.log(text);
+            // These replacements are necessary if you render to raw HTML
+            text = String(text);
+            text = text.replace(/&/g, "&amp;");
+            text = text.replace(/</g, "&lt;");
+            text = text.replace(/>/g, "&gt;");
+            text = text.replace('\n', '<br />', 'g');
+            element.innerHTML += text;
+
+            statusbar = document.getElementById('statusbar');
+            statusbar.hidden = false;
+            var print_date = new Date();
+            statusbar.date = print_date;
+            window.setTimeout(function() {
+              // Hide status bar after a few seconds - only if setStatus isn't active
+              if (Module.setStatus.last && Module.setStatus.last.text == ''
+                  && statusbar.date == print_date) {
+                element.innerHTML = ''; statusbar.hidden = true;
+              }
+            }, 3000);
+          };
+        })(),
+        printErr: function(text) {
+          if (arguments.length > 1) text = Array.prototype.slice.call(arguments).join(' ');
+          if (0) { // XXX disabled for safety typeof dump == 'function') {
+            dump(text + '\n'); // fast, straight to the real console
+          } else {
+            console.error(text);
+          }
+        },
+        canvas: (function() {
+          var canvas = document.getElementById('canvas');
+
+          // As a default initial behavior, pop up an alert when webgl context is lost. To make your
+          // application robust, you may want to override this behavior before shipping!
+          // See http://www.khronos.org/registry/webgl/specs/latest/1.0/#5.15.2
+          canvas.addEventListener("webglcontextlost", function(e) { alert('WebGL context lost. You will need to reload the page.'); e.preventDefault(); }, false);
+
+          return canvas;
+        })(),
+        setStatus: function(text) {
+          if (!Module.setStatus.last) Module.setStatus.last = { time: Date.now(), text: '' };
+          if (text === Module.setStatus.last.text) return;
+          var m = text.match(/([^(]+)\((\d+(\.\d+)?)\/(\d+)\)/);
+          var now = Date.now();
+          if (m && now - Module.setStatus.last.time < 30) return; // if this is a progress update, skip it if too soon
+          Module.setStatus.last.time = now;
+          Module.setStatus.last.text = text;
+          if (m) {
+            text = m[1];
+          }
+          if (text == '') {
+            statusElement.innerHTML = '';
+            document.getElementById('statusbar').hidden = true;
+          } else {
+            statusElement.innerHTML = text + '<br />';
+            document.getElementById('statusbar').hidden = false;
+          }
+        },
+        totalDependencies: 0,
+        monitorRunDependencies: function(left) {
+          this.totalDependencies = Math.max(this.totalDependencies, left);
+          Module.setStatus(left ? 'Preparing... (' + (this.totalDependencies-left) + '/' + this.totalDependencies + ')' : 'All downloads complete.');
+        }
+      };
+      window.onerror = function(event) {
+        // TODO: do not warn on ok events like simulating an infinite loop or exitStatus
+        //Module.setStatus('Exception thrown, see JavaScript console');
+        // Explicitly display meaningful errors such as "uncaught exception: out of memory":
+
+        var appleWarning = "";
+
+        if (/RangeError/.test(event)) {
+            appleWarning = "\n<p>This is a known issue in Safari and Webkit browsers. Please report this issue to Apple.";
+        }
+
+        Module.setStatus('Error: ' + event.split('\n')[0] + ' (see JavaScript console for details)' + appleWarning);
+        Module.setStatus = function(text) {
+          if (text) Module.printErr('[post-exception status] ' + text);
+        };
+      };
+    </script>
+    <script type='text/javascript'>
+      function create_persistent() {
+        // populate savegames
+        try {
+          FS.mkdir('/home/web_user/.renpy');
+          FS.mount(IDBFS, {}, '/home/web_user/.renpy');
+        } catch(e) {
+          console.log(e);
+          Module.print("Could not create ~/.renpy/ : " + e.message + "\n");
+        }
+        FS.syncfs(true, function(err) {
+          if (err) {
+              console.trace(); console.log(err, err.message);
+              // Note: not visible enough, quickly replaced by loading status
+              Module.print("Warning: cannot save games\n");
+          }
+        });
+      }
+      if (Module['calledRun']) {
+        create_persistent();
+      } else {
+        if (!Module['preRun']) Module['preRun'] = [];
+        Module["preRun"].push(create_persistent); // FS is not initialized yet, wait for it
+      }
+    </script>
+    <script type="text/javascript">
+      /* Start Ren'Py once the worker can answer its single game.zip request.
+       *
+       * The page is Ren'Py's own stock boot page with no added status line. Waiting
+       * for the worker here is short (the worker installs no shell and no archive in
+       * its install event); it lets every engine request go through the worker so the
+       * shell and archive can be cached without downloading anything twice.
+       *
+       * If a browser never gets a controller, the page must not sit on a blank
+       * canvas forever. A bounded watchdog shows the stock error bar with a reload
+       * message; the normal page still has no added chrome.
+       */
+      (function () {
+        'use strict';
+
+        // Say which build is running, in the console only. This is the one reliable
+        // way to tell a current page from an old service-worker cache: compare the
+        // archive id the worker reports with the one on the server.
+        var buildMeta = document.querySelector('meta[name="ddlc-build"]');
+        console.info('DDLC build ' + (buildMeta ? buildMeta.content : 'unknown'));
+
+        // Present the 1280x720 picture as large as the window allows without ever
+        // changing its shape: one scale factor for both axes, and black bars on the
+        // axis that is left over. The box is measured in CSS pixels and snapped to
+        // whole device pixels, then centred on the same grid, so no edge row or
+        // column is half covered (a fractional edge reads as a soft 1px line).
+        // Everything here stays in CSS pixels; the browser and the engine's own
+        // resize path handle the drawing-buffer resolution for the devicePixelRatio.
+        var GAME_WIDTH = 1280;
+        var GAME_HEIGHT = 720;
+
+        function fitCanvas() {
+          var canvas = document.getElementById('canvas');
+          if (!canvas) return;
+
+          var dpr = window.devicePixelRatio || 1;
+          var deviceWidth = Math.floor(window.innerWidth * dpr + 1e-6);
+          var deviceHeight = Math.floor(window.innerHeight * dpr + 1e-6);
+          if (deviceWidth < 1 || deviceHeight < 1) return;
+
+          var scale = Math.min(deviceWidth / GAME_WIDTH, deviceHeight / GAME_HEIGHT);
+          var boxWidth = Math.floor(GAME_WIDTH * scale + 1e-6);
+          var boxHeight = Math.floor(GAME_HEIGHT * scale + 1e-6);
+          if (boxWidth < 1 || boxHeight < 1) return;
+
+          var left = Math.round((deviceWidth - boxWidth) / 2);
+          var top = Math.round((deviceHeight - boxHeight) / 2);
+
+          canvas.style.width = (boxWidth / dpr) + 'px';
+          canvas.style.height = (boxHeight / dpr) + 'px';
+          canvas.style.left = (left / dpr) + 'px';
+          canvas.style.top = (top / dpr) + 'px';
+        }
+
+        // This runs before Ren'Py installs its own resize listener, so the engine
+        // reads the already-fitted canvas when the same resize event reaches it.
+        fitCanvas();
+        window.addEventListener('resize', fitCanvas);
+        window.addEventListener('orientationchange', fitCanvas);
+        if (window.visualViewport) {
+          window.visualViewport.addEventListener('resize', fitCanvas);
+        }
+
+        var started = false;
+
+        // The four character files are real, plain files in characters/ next to this
+        // page. A GET at boot reads them; a HEAD poll keeps their presence current so
+        // the player can delete one with the operating system while the game is
+        // running. The result is handed to Ren'Py through a tiny file in its
+        // in-memory filesystem. Nothing here deletes anything.
+        var CHARACTER_NAMES = ['monika', 'sayori', 'natsuki', 'yuri'];
+        var characterState = null;
+        var characterWriteAllowed = false;
+
+        function characterUrl(name) {
+          return 'characters/' + name + '.chr?check=' + Date.now();
+        }
+
+        function writeCharacterState() {
+          if (!characterState || !characterWriteAllowed) return false;
+          var payload = JSON.stringify(characterState);
+
+          var fs = null;
+          if (typeof FS !== 'undefined' && FS) fs = FS;
+          else if (typeof Module !== 'undefined' && Module.FS) fs = Module.FS;
+          if (!fs || !fs.writeFile) return false;
+
+          // /log.txt is Ren'Py's own startup marker. Write the state only after it
+          // exists, so this new file is not mistaken for the runtime's stdout.
+          if (fs.analyzePath && !fs.analyzePath('/log.txt').exists) return false;
+
+          try {
+            // Write every time rather than caching the last payload; the game checks
+            // this file while it runs and a network poll can change it at any time.
+            fs.writeFile('/ddlc_state.json', payload);
+            return true;
+          } catch (error) {
+            return false;
+          }
+        }
+
+        function updateCharacterState(method) {
+          return Promise.all(CHARACTER_NAMES.map(function (name) {
+            var previous = characterState ? characterState[name] : true;
+            return fetch(characterUrl(name), {
+              method: method,
+              cache: 'no-store',
+              credentials: 'same-origin'
+            }).then(function (response) {
+              if (response.ok) {
+                if (method === 'GET') {
+                  // Read the real file, not just its status. The bytes are not used
+                  // by the story; DDLC only tests whether the file exists.
+                  return response.arrayBuffer().then(function () {
+                    return { name: name, present: true };
+                  });
+                }
+                return { name: name, present: true };
+              }
+              if (response.status === 404 || response.status === 410) {
+                return { name: name, present: false };
+              }
+              // A server error is not evidence that the player deleted the file.
+              return { name: name, present: previous };
+            }).catch(function () {
+              // A network failure is not evidence of a deletion either.
+              return { name: name, present: previous };
+            });
+          })).then(function (results) {
+            var state = {};
+            results.forEach(function (result) {
+              state[result.name] = result.present;
+            });
+            characterState = state;
+            writeCharacterState();
+            return state;
+          });
+        }
+
+        function readCharacterFiles() {
+          return updateCharacterState('GET');
+        }
+
+        function pollCharacterFiles() {
+          return updateCharacterState('HEAD');
+        }
+
+        function appendScript(src, onload) {
+          var script = document.createElement('script');
+          script.src = src;
+          script.async = false;
+          script.onload = onload;
+          script.onerror = onload;
+          document.body.appendChild(script);
+        }
+
+        function clearBootError() {
+          var container = document.getElementById('statusbar_container');
+          if (container) container.style.removeProperty('display');
+          if (typeof Module !== 'undefined' && Module.setStatus) {
+            Module.setStatus('');
+          }
+        }
+
+        function showBootError(message) {
+          if (started) return;
+          var container = document.getElementById('statusbar_container');
+          if (container) container.style.setProperty('display', 'block', 'important');
+          if (typeof Module !== 'undefined' && Module.setStatus) {
+            Module.setStatus(message);
+          }
+        }
+
+        function startGame() {
+          if (started) return;
+          started = true;
+          clearBootError();
+
+          // Keep polling after the engine is up, so Act 3's monika.chr check sees a
+          // file deleted from the server's characters/ folder within about a second.
+          window.setInterval(pollCharacterFiles, 1000);
+
+          // Let Ren'Py finish creating its filesystem and startup output first, then
+          // keep writing the state. The Python side waits for valid JSON.
+          window.setTimeout(function () {
+            characterWriteAllowed = true;
+            writeCharacterState();
+          }, 2000);
+
+          // The stock page loads these two data scripts before the worker can
+          // control it. Loading them here, after control, means each is fetched once
+          // through the worker and cached for offline use. index.js needs both
+          // globals, so load it last.
+          appendScript('pythonhome-data.js', function () {
+            appendScript('pyapp-data.js', function () {
+              appendScript('index.js', null);
+            });
+          });
+        }
+
+        function warmShell() {
+          var worker = navigator.serviceWorker && navigator.serviceWorker.controller;
+          if (worker) worker.postMessage({ type: 'CACHE_SHELL' });
+        }
+
+        function startIfControlled() {
+          if (!navigator.serviceWorker.controller) return false;
+          warmShell();
+          startGame();
+          return true;
+        }
+
+        // Read the four files before the engine starts, then retry the state-file
+        // write until Ren'Py's in-memory filesystem exists.
+        readCharacterFiles();
+        window.setInterval(writeCharacterState, 250);
+
+        if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) {
+          showBootError('This game needs an http(s) address and a browser with service-worker support.');
+          return;
+        }
+
+        // A worker can be replaced while this page is open (a new upload, or the
+        // browser updating the cached worker). Warm the new worker's shell cache even
+        // when the page already had a controller at boot, so an offline reload still
+        // has the page after an update.
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          if (!startIfControlled()) {
+            // controllerchange can fire before the controller property is visible;
+            // the ready/retry paths below handle that case.
+            window.setTimeout(startIfControlled, 0);
+          }
+        });
+
+        window.addEventListener('load', warmShell);
+        // Retry the shell message even when a controller existed at boot. The
+        // message is idempotent; a lost one must not leave the offline shell empty.
+        window.setTimeout(warmShell, 5000);
+
+        if (startIfControlled()) return;
+
+        navigator.serviceWorker.ready.then(function () {
+          startIfControlled();
+        });
+
+        navigator.serviceWorker.register('service-worker.js', { scope: './' }).catch(function (error) {
+          // Without a worker there is no game.zip to serve. Show the stock error
+          // instead of starting Ren'Py against a missing archive and leaving a blank
+          // canvas.
+          console.warn('Service worker registration failed:', error);
+          showBootError('The game could not start its background worker. Reload the page; if it keeps failing, check that service-worker.js is at the site root.');
+        });
+
+        // One bounded handoff. If the worker never claims the page, a visible stock
+        // error is better than an indefinite blank canvas.
+        window.setTimeout(function () {
+          if (startIfControlled()) return;
+          showBootError('The game did not start its background worker. Reload the page.');
+        }, 12000);
+      })();
+    </script>
+  </body>
+</html>
+
+
